@@ -12,7 +12,7 @@ updates itself like a console.
 
 ## What it does
 
-- **Boots like a console:** UEFI -> splash -> dashboard (Play, Sound, Bluetooth, Connected devices, System) -> YARG fullscreen. SYSTEM holds Wi-Fi, Updates (system and YARG), Storage (internal songs, the song drive, install to the computer's disk) and Diagnostics, with Restart and Shut down as two small icons at the bottom.
+- **Boots like a console:** UEFI -> splash -> dashboard (Play, Sound, Bluetooth, Connected devices, System) -> YARG fullscreen. SYSTEM holds Wi-Fi, Updates (system and YARG), Storage (internal songs, the song drive, install to the computer's disk), Date & time, Display (resolution and refresh rate) and Diagnostics, with Restart and Shut down as two small icons at the bottom.
   Everything is reachable with a game controller, keyboard or mouse. Nobody needs a terminal.
 - **YARG on demand:** the first start offers INSTALL YARG (a ~120 MB download with a percentage, checked against the SHA-256
   GitHub publishes; or install from a zip on your song drive when offline). YARG updates itself over the air without touching
@@ -48,7 +48,9 @@ updates itself like a console.
   works too) into YARG's venue folder; *Remove added venues* deletes them again. YARG picks one at random for each song, and its
   built-in venue is not used while there are venues.
 - **Wi-Fi switch:** SYSTEM > Wi-Fi > *Turn Wi-Fi off* switches the radio off (it stays off after a restart) and *Turn Wi-Fi on* brings it back.
-- **Screens:** HDMI/TV mirroring, and a closed laptop lid keeps the external screen on.
+- **Screens:** HDMI/TV mirroring, and a closed laptop lid keeps the external screen on. SYSTEM > Display picks the resolution
+  and refresh rate (a 4K TV at 1920 x 1080 when the graphics chip cannot draw YARG at 4K); a new mode goes back by itself
+  unless it is kept.
 - **System updates over the air:** two system slots (A/B), signed releases, automatic fallback if a new system does not come up.
   It never restarts by itself. See [Updates](#updates).
 - **Install to the computer's disk** from the same dashboard, so it starts without the USB stick.

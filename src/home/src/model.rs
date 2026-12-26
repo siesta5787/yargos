@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+pub use crate::screens::{DisplayInfo, Want};
 pub use crate::songcopy::{Entry as SongEntry, Kind as SongKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +39,10 @@ pub enum Screen {
     DateTime,
     /// Choose the time zone: common ones first, then every region and its places.
     TimeZone,
+    /// SYSTEM > Display: the screen's resolution and refresh rate.
+    Display,
+    /// Choose a resolution or a refresh rate (`Model::display_pick`).
+    DisplayPick,
     Install,
     Devices,
     /// The system (YARG OS itself): check for, install and go back from an over-the-air update.
@@ -79,6 +84,32 @@ pub enum TzRow {
     /// "More time zones..." on the common list.
     More,
 }
+
+/// Which list SYSTEM > Display opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DisplayPick {
+    Size,
+    Rate,
+}
+
+/// A row of the resolution or refresh rate list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DisplayRow {
+    Auto,
+    Size(u16, u16),
+    Rate(f64),
+}
+
+/// A screen mode on trial: the dashboard asks to keep it and puts the earlier one back by itself at `until` (a mode the TV
+/// cannot show leaves the screen black, and nobody can answer a question they cannot see).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayTry {
+    pub want: Option<Want>,
+    pub until: Instant,
+}
+
+/// How long a new screen mode waits for "Keep" (a TV takes a few seconds to show a new mode).
+pub const DISPLAY_TRY_SECS: u64 = 20;
 
 /// The time zones most people want, first: (id, text, remark).
 pub const COMMON_ZONES: [(&str, &str, &str); 8] = [
@@ -301,6 +332,12 @@ pub enum Cmd {
     VenuesRemove,
     /// Choose this time zone ("America/New_York").
     TzSet(String),
+    /// Show this screen mode for now (None: Automatic); nothing is saved yet.
+    DisplayTry(Option<Want>),
+    /// Save the mode on trial.
+    DisplayKeep(Option<Want>),
+    /// Drop the mode on trial: the saved one again.
+    DisplayRevert,
     /// 24-hour clock (true) or 12-hour (false).
     ClockFormat(bool),
     /// Follow the beta channel (true: test versions) or only the stable one (false).
@@ -415,6 +452,8 @@ pub enum Res {
     TimeInfo { tz: String, synced: Option<bool> },
     /// Every time zone the system knows (zone.tab).
     Zones(Vec<TzEntry>),
+    /// The screen's modes and the chosen one (SYSTEM > Display).
+    Display(DisplayInfo),
     /// A time zone was chosen: the message, or what went wrong.
     TzDone(Result<String, String>),
     /// The venue files found on the song drive, or why there are none.
@@ -554,8 +593,8 @@ impl Osk {
 
 pub const HOME_ITEMS: [&str; 5] = ["PLAY YARG", "SOUND", "BLUETOOTH", "CONNECTED DEVICES", "SYSTEM"];
 
-/// SYSTEM: five rows (Wi-Fi, Updates, Storage, Date & time, Diagnostics), then the two power icons: Restart, Shut down.
-pub const SYSTEM_ROWS: usize = 5;
+/// SYSTEM: six rows (Wi-Fi, Updates, Storage, Date & time, Display, Diagnostics), then the two power icons: Restart, Shut down.
+pub const SYSTEM_ROWS: usize = 6;
 
 /// The busy text while "Install from the song drive" looks at the drive again.
 pub const LOOKING_ON_DRIVE: &str = "Looking on the song drive\u{2026}";
@@ -595,6 +634,9 @@ pub struct Model {
     pub ntp_synced: Option<bool>,
     pub tz_zones: Vec<TzEntry>,
     pub tz_stage: TzStage,
+    pub display: DisplayInfo,
+    pub display_pick: DisplayPick,
+    pub display_try: Option<DisplayTry>,
     /// The Wi-Fi screen was opened from the YARG install screen (BACK returns there, not to SYSTEM).
     wifi_from_yarg: bool,
     pub drives: Vec<ImportDrive>,
@@ -657,6 +699,9 @@ impl Model {
             ntp_synced: None,
             tz_zones: vec![],
             tz_stage: TzStage::Common,
+            display: DisplayInfo::default(),
+            display_pick: DisplayPick::Size,
+            display_try: None,
             drives: vec![],
             browse: Browse::default(),
             back_to: None,
@@ -712,6 +757,8 @@ impl Model {
             Screen::UpdatesMenu => 2,
             Screen::DateTime => 2,
             Screen::TimeZone => self.tz_rows().len(),
+            Screen::Display => 2,
+            Screen::DisplayPick => self.display_rows().len(),
             Screen::Songs => 2 + usize::from(self.songs.mounted),
             Screen::System => SYSTEM_ROWS + 2,
             Screen::Diag => 0,
@@ -746,6 +793,99 @@ impl Model {
                 .map(|z| TzRow::Zone(z.id.clone(), z.place.clone(), z.note.clone()))
                 .collect(),
         }
+    }
+
+    /// The size the refresh rates are listed for: the chosen one, else what Automatic gives.
+    pub fn display_size(&self) -> Option<(u16, u16)> {
+        self.display.want.map(|w| (w.w, w.h)).or(self.display.auto.map(|m| (m.0, m.1)))
+    }
+
+    /// The rows of the resolution or refresh rate list: Automatic first.
+    pub fn display_rows(&self) -> Vec<DisplayRow> {
+        let mut v = vec![DisplayRow::Auto];
+        match self.display_pick {
+            DisplayPick::Size => {
+                for m in &self.display.modes {
+                    if !v.contains(&DisplayRow::Size(m.0, m.1)) {
+                        v.push(DisplayRow::Size(m.0, m.1));
+                    }
+                }
+            }
+            DisplayPick::Rate => {
+                let size = self.display_size();
+                v.extend(self.display.modes.iter().filter(|m| Some((m.0, m.1)) == size).map(|m| DisplayRow::Rate(m.2)));
+            }
+        }
+        v
+    }
+
+    /// Is this row of the list what is chosen now?
+    pub fn display_row_chosen(&self, r: DisplayRow) -> bool {
+        let want = self.display.want;
+        match r {
+            DisplayRow::Auto => match self.display_pick {
+                DisplayPick::Size => want.is_none(),
+                DisplayPick::Rate => want.is_none_or(|w| w.hz.is_none()),
+            },
+            DisplayRow::Size(w, h) => want.is_some_and(|x| (x.w, x.h) == (w, h)),
+            DisplayRow::Rate(hz) => want.and_then(|x| x.hz).is_some_and(|x| crate::screens::hz_text(x) == crate::screens::hz_text(hz)),
+        }
+    }
+
+    /// Seconds left before a mode on trial is undone.
+    pub fn display_secs_left(&self, now: Instant) -> u64 {
+        self.display_try.as_ref().map(|t| t.until.saturating_duration_since(now).as_secs_f32().ceil() as u64).unwrap_or(0)
+    }
+
+    /// Undo a mode on trial whose time is up (the session asks on every turn of its loop).
+    pub fn display_expire(&mut self, now: Instant) -> Vec<Cmd> {
+        match &self.display_try {
+            Some(t) if now >= t.until => {
+                self.display_try = None;
+                self.toast("The earlier screen mode is back");
+                vec![Cmd::DisplayRevert]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// "Keep this screen mode?": Go back (the default) or Keep; BACK goes back.
+    fn handle_display_try(&mut self, nav: Nav) -> Vec<Cmd> {
+        match nav {
+            Nav::Left | Nav::Right | Nav::Up | Nav::Down => self.confirm_sel = 1 - self.confirm_sel,
+            Nav::Back | Nav::Ok | Nav::Submit => {
+                let t = self.display_try.take().expect("a mode on trial");
+                if nav != Nav::Back && self.confirm_sel == 1 {
+                    self.display.want = t.want;
+                    return vec![Cmd::DisplayKeep(t.want)];
+                }
+                return vec![Cmd::DisplayRevert];
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    /// OK on a row of the resolution or refresh rate list: try that mode (or go back if it is already the one in use).
+    fn display_choose(&mut self) -> Vec<Cmd> {
+        let Some(row) = self.display_rows().get(self.sel).copied() else { return vec![] };
+        let want = match row {
+            DisplayRow::Auto if self.display_pick == DisplayPick::Size => None,
+            DisplayRow::Auto => self.display.want.map(|w| Want { hz: None, ..w }),
+            DisplayRow::Size(w, h) => Some(Want { w, h, hz: None }),
+            DisplayRow::Rate(hz) => match self.display_size() {
+                Some((w, h)) => Some(Want { w, h, hz: Some(hz) }),
+                None => return vec![],
+            },
+        };
+        let back = if self.display_pick == DisplayPick::Size { 0 } else { 1 };
+        let mut cmds = self.back_to(Screen::Display, back);
+        if want != self.display.want {
+            self.display_try = Some(DisplayTry { want, until: Instant::now() + Duration::from_secs(DISPLAY_TRY_SECS) });
+            self.confirm_sel = 0;
+            cmds.push(Cmd::DisplayTry(want));
+        }
+        cmds
     }
 
     /// The rows of the Storage screen now.
@@ -785,7 +925,7 @@ impl Model {
         if self.busy.is_some() || self.alert.is_some() {
             return;
         }
-        if self.confirm.is_some() || self.erase.is_some() || self.ask.is_some() {
+        if self.confirm.is_some() || self.erase.is_some() || self.ask.is_some() || self.display_try.is_some() {
             self.confirm_sel = id.min(1);
         } else if self.screen == Screen::Password {
             let (r, c) = (id / 16, id % 16);
@@ -823,6 +963,9 @@ impl Model {
                 }
             }
             return vec![]; // ignore input while an action runs
+        }
+        if self.display_try.is_some() {
+            return self.handle_display_try(nav);
         }
         if self.ask.is_some() {
             return self.handle_ask(nav);
@@ -967,7 +1110,9 @@ impl Model {
             Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Ok | Nav::Submit if self.screen == Screen::Diag => return self.handle_diag(nav),
             Nav::Back => match self.screen {
                 Screen::Home => {}
-                Screen::Diag => return self.back_to(Screen::System, 4),
+                Screen::Diag => return self.back_to(Screen::System, 5),
+                Screen::Display => return self.back_to(Screen::System, 4),
+                Screen::DisplayPick => return self.back_to(Screen::Display, if self.display_pick == DisplayPick::Size { 0 } else { 1 }),
                 Screen::DateTime => return self.back_to(Screen::System, 3),
                 Screen::TimeZone => {
                     match self.tz_stage.clone() {
@@ -1084,8 +1229,8 @@ impl Model {
     /// Left/Right on a row: volume, forgetting a Bluetooth device, deleting an internal song or folder.
     fn adjust(&mut self, right: bool) -> Vec<Cmd> {
         match self.screen {
-            Screen::TimeZone => {
-                // LEFT/RIGHT page through a long list of places
+            Screen::TimeZone | Screen::DisplayPick => {
+                // LEFT/RIGHT page through a long list
                 let last = self.row_count().saturating_sub(1);
                 self.sel = if right { (self.sel + 7).min(last) } else { self.sel.saturating_sub(7) };
                 vec![]
@@ -1286,7 +1431,16 @@ impl Model {
                 }
                 None => vec![],
             },
-            Screen::System if self.sel == 4 => {
+            Screen::System if self.sel == 4 => self.enter(Screen::Display),
+            Screen::Display => {
+                self.display_pick = if self.sel == 0 { DisplayPick::Size } else { DisplayPick::Rate };
+                let cmds = self.enter(Screen::DisplayPick);
+                // (the highlight starts on what is chosen now)
+                self.sel = self.display_rows().iter().position(|r| self.display_row_chosen(*r)).unwrap_or(0);
+                cmds
+            }
+            Screen::DisplayPick => self.display_choose(),
+            Screen::System if self.sel == 5 => {
                 self.diag = vec![];
                 self.diag_page = 0;
                 self.diag_top = 0;
@@ -1457,6 +1611,11 @@ impl Model {
                 self.tz = tz;
                 self.ntp_synced = synced;
                 self.loading = false;
+            }
+            Res::Display(info) => {
+                self.display = info;
+                self.loading = false;
+                self.sel = self.sel.min(self.row_count().saturating_sub(1));
             }
             Res::Zones(z) => {
                 self.tz_zones = z;
@@ -1867,34 +2026,34 @@ mod tests {
     fn the_power_icons_are_one_stop_below_the_system_rows() {
         let mut m = Model::new();
         m.screen = Screen::System;
-        assert_eq!(m.row_count(), 7);
-        for want in [1, 2, 3, 4, 5] {
+        assert_eq!(m.row_count(), SYSTEM_ROWS + 2);
+        for want in 1..=SYSTEM_ROWS {
             m.handle(Nav::Down);
             assert_eq!(m.sel, want);
         }
         // on the icons: Left/Right choose, Up returns to the last row, Down wraps to the top
         m.handle(Nav::Right);
-        assert_eq!(m.sel, 6);
+        assert_eq!(m.sel, SYSTEM_ROWS + 1);
         m.handle(Nav::Right);
-        assert_eq!(m.sel, 5, "it toggles between the two");
+        assert_eq!(m.sel, SYSTEM_ROWS, "it toggles between the two");
         m.handle(Nav::Right);
         m.handle(Nav::Up);
-        assert_eq!(m.sel, 4, "from either icon UP is the last row");
+        assert_eq!(m.sel, SYSTEM_ROWS - 1, "from either icon UP is the last row");
         m.handle(Nav::Down);
         m.handle(Nav::Down);
         assert_eq!(m.sel, 0, "DOWN from the icons wraps to the first row");
         m.handle(Nav::Up);
-        assert_eq!(m.sel, 5, "UP from the first row reaches the icons");
+        assert_eq!(m.sel, SYSTEM_ROWS, "UP from the first row reaches the icons");
         // OK on an icon asks first
         assert!(m.handle(Nav::Ok).is_empty());
         assert_eq!(m.confirm, Some(Power::Restart));
         m.confirm = None;
-        m.sel = 6;
+        m.sel = SYSTEM_ROWS + 1;
         m.handle(Nav::Ok);
         assert_eq!(m.confirm, Some(Power::Shutdown));
         // a click on an icon does the same
         m.confirm = None;
-        assert!(m.click(5).is_empty());
+        assert!(m.click(SYSTEM_ROWS).is_empty());
         assert_eq!(m.confirm, Some(Power::Restart));
     }
 
@@ -2036,7 +2195,7 @@ mod tests {
     fn power_actions_need_confirmation() {
         let mut m = Model::new();
         m.screen = Screen::System;
-        m.sel = 6;
+        m.sel = SYSTEM_ROWS + 1;
         assert!(m.handle(Nav::Ok).is_empty());
         assert_eq!(m.confirm, Some(Power::Shutdown));
         // Default choice is Cancel.
@@ -2296,7 +2455,7 @@ mod tests {
     fn diagnostics_pages_are_read_changed_scrolled_and_left_with_back() {
         let mut m = Model::new();
         m.screen = Screen::System;
-        m.sel = 4;
+        m.sel = 5;
         assert_eq!(m.handle(Nav::Ok), vec![Cmd::Refresh(Screen::Diag)]);
         assert_eq!(m.screen, Screen::Diag);
         m.apply(Res::Diag { page: 0, lines: (0..40).map(|i| format!("line {i}")).collect() });
@@ -2316,7 +2475,7 @@ mod tests {
         assert_eq!(m.handle(Nav::Left), vec![Cmd::DiagLoad(4)], "it wraps round");
         assert_eq!(m.handle(Nav::Ok), vec![Cmd::DiagLoad(4)], "OK reads it again");
         assert_eq!(m.handle(Nav::Back), vec![Cmd::Refresh(Screen::System)]);
-        assert_eq!((m.screen, m.sel), (Screen::System, 4));
+        assert_eq!((m.screen, m.sel), (Screen::System, 5));
     }
 
     #[test]
@@ -2835,5 +2994,97 @@ mod tests {
         m.browse.path = vec!["Drive A".into()];
         m.apply(Res::Browse { path: vec![], entries: vec![entry("Drive B", SongKind::Folder)] });
         assert!(m.browse.path.is_empty() && m.row_count() == 2);
+    }
+
+    fn at_display() -> Model {
+        let mut m = Model::new();
+        m.screen = Screen::System;
+        m.sel = 4;
+        assert_eq!(m.handle(Nav::Ok), vec![Cmd::Refresh(Screen::Display)]);
+        assert_eq!(m.screen, Screen::Display);
+        m.apply(Res::Display(DisplayInfo {
+            name: "HDMI-A-0".into(),
+            modes: vec![(3840, 2160, 60.0), (3840, 2160, 30.0), (1920, 1080, 120.0), (1920, 1080, 60.0), (1280, 720, 60.0)],
+            auto: Some((3840, 2160, 60.0)),
+            now: Some((3840, 2160, 60.0)),
+            want: None,
+        }));
+        m
+    }
+
+    #[test]
+    fn display_lists_sizes_then_the_rates_of_the_chosen_size() {
+        let mut m = at_display();
+        assert_eq!(m.row_count(), 2);
+        assert_eq!(m.handle(Nav::Ok), vec![Cmd::Refresh(Screen::DisplayPick)]);
+        assert_eq!(m.display_rows(), [DisplayRow::Auto, DisplayRow::Size(3840, 2160), DisplayRow::Size(1920, 1080), DisplayRow::Size(1280, 720)]);
+        assert_eq!(m.sel, 0, "Automatic is highlighted: it is in use");
+        // the rates of what Automatic gives
+        m.display_pick = DisplayPick::Rate;
+        assert_eq!(m.display_rows(), [DisplayRow::Auto, DisplayRow::Rate(60.0), DisplayRow::Rate(30.0)]);
+        // ... or of the chosen size
+        m.display.want = Some(Want { w: 1920, h: 1080, hz: Some(60.0) });
+        assert_eq!(m.display_rows(), [DisplayRow::Auto, DisplayRow::Rate(120.0), DisplayRow::Rate(60.0)]);
+        assert!(m.display_row_chosen(DisplayRow::Rate(60.0)) && !m.display_row_chosen(DisplayRow::Auto));
+    }
+
+    #[test]
+    fn a_new_mode_is_tried_and_kept_only_when_keep_is_chosen() {
+        let mut m = at_display();
+        m.handle(Nav::Ok);
+        m.handle(Nav::Down);
+        m.handle(Nav::Down);
+        let want = Some(Want { w: 1920, h: 1080, hz: None });
+        assert_eq!(m.handle(Nav::Ok), vec![Cmd::Refresh(Screen::Display), Cmd::DisplayTry(want)]);
+        assert_eq!((m.screen, m.sel), (Screen::Display, 0));
+        assert!(m.display_try.is_some() && m.confirm_sel == 0, "Go back is the default");
+        assert_eq!(m.display.want, None, "nothing is saved yet");
+        assert_eq!(m.handle(Nav::Down), vec![], "other keys are the question's");
+        assert_eq!(m.handle(Nav::Ok), vec![Cmd::DisplayKeep(want)]);
+        assert_eq!((m.display.want, m.display_try.is_none()), (want, true));
+        // the rate list now belongs to 1080p; its Automatic keeps the size
+        m.sel = 1;
+        m.handle(Nav::Ok);
+        assert_eq!(m.screen, Screen::DisplayPick);
+        assert_eq!(m.sel, 0, "Automatic rate is in use");
+        m.handle(Nav::Down);
+        assert_eq!(m.handle(Nav::Ok).last(), Some(&Cmd::DisplayTry(Some(Want { w: 1920, h: 1080, hz: Some(120.0) }))));
+        assert_eq!(m.sel, 1);
+    }
+
+    #[test]
+    fn a_mode_on_trial_goes_back_with_back_ok_on_go_back_or_after_the_wait() {
+        for how in ["back", "ok", "wait"] {
+            let mut m = at_display();
+            m.handle(Nav::Ok);
+            m.sel = 3;
+            m.handle(Nav::Ok);
+            let until = m.display_try.as_ref().unwrap().until;
+            assert!(m.display_secs_left(until - Duration::from_secs(5)) == 5);
+            let cmds = match how {
+                "back" => m.handle(Nav::Back),
+                "ok" => m.handle(Nav::Ok),
+                _ => {
+                    assert_eq!(m.display_expire(until - Duration::from_millis(1)), vec![]);
+                    m.display_expire(until)
+                }
+            };
+            assert_eq!(cmds, vec![Cmd::DisplayRevert], "{how}");
+            assert!(m.display_try.is_none() && m.display.want.is_none(), "{how}");
+        }
+    }
+
+    #[test]
+    fn choosing_the_mode_in_use_tries_nothing_and_back_returns_to_the_row() {
+        let mut m = at_display();
+        m.handle(Nav::Ok);
+        assert_eq!(m.handle(Nav::Ok), vec![Cmd::Refresh(Screen::Display)], "Automatic again");
+        assert!(m.display_try.is_none());
+        m.sel = 1;
+        m.handle(Nav::Ok);
+        assert_eq!(m.handle(Nav::Back), vec![Cmd::Refresh(Screen::Display)]);
+        assert_eq!((m.screen, m.sel), (Screen::Display, 1));
+        assert_eq!(m.handle(Nav::Back), vec![Cmd::Refresh(Screen::System)]);
+        assert_eq!((m.screen, m.sel), (Screen::System, 4));
     }
 }

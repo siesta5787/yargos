@@ -2,7 +2,8 @@
 
 use crate::gfx::{rgb, Canvas, Fonts, Rgb};
 use crate::logo::{draw_logo, GOLD};
-use crate::model::{human_kib, Key, Model, Power, Screen, SongKind, StorageRow, TzRow, HOME_ITEMS, SYSTEM_ROWS};
+use crate::model::{human_kib, DisplayPick, DisplayRow, Key, Model, Power, Screen, SongKind, StorageRow, TzRow, HOME_ITEMS, SYSTEM_ROWS};
+use crate::screens::hz_text;
 
 const TEXT: Rgb = rgb(232, 236, 244);
 const DIM: Rgb = rgb(160, 172, 190);
@@ -41,6 +42,40 @@ struct Row {
 
 fn row(label: impl Into<String>) -> Row {
     Row { label: label.into(), value: String::new(), tag: None, enabled: true, kind: Kind::Plain }
+}
+
+/// "1920 × 1080".
+fn size_text(w: u16, h: u16) -> String {
+    format!("{w} \u{00D7} {h}")
+}
+
+/// The everyday name of a TV size.
+fn size_name(w: u16, h: u16) -> &'static str {
+    match (w, h) {
+        (3840, 2160) | (4096, 2160) => "4K",
+        (2560, 1440) => "1440p",
+        (1920, 1080) => "1080p",
+        (1280, 720) => "720p",
+        _ => "",
+    }
+}
+
+/// What the Display rows say: the chosen resolution and refresh rate, or what Automatic gives.
+fn display_values(m: &Model) -> (String, String) {
+    let d = &m.display;
+    let size = match (d.want, d.auto) {
+        (Some(w), _) => size_text(w.w, w.h),
+        (None, Some(a)) => format!("Automatic ({})", size_text(a.0, a.1)),
+        (None, None) => "Automatic".into(),
+    };
+    // (with no rate chosen, the rate is whatever the screen shows now at that size)
+    let shown = d.now.filter(|n| Some((n.0, n.1)) == m.display_size()).map(|n| hz_text(n.2));
+    let rate = match (d.want.and_then(|w| w.hz), shown) {
+        (Some(hz), _) => format!("{} Hz", hz_text(hz)),
+        (None, Some(hz)) => format!("Automatic ({hz} Hz)"),
+        (None, None) => "Automatic".into(),
+    };
+    (size, rate)
 }
 
 fn rows(m: &Model) -> Vec<Row> {
@@ -130,8 +165,25 @@ fn rows(m: &Model) -> Vec<Row> {
             Row { tag: os_tag(m).or(if m.upd.available { Some(("NEW", AMBER)) } else { None }), ..row("Updates") },
             row("Storage"),
             row("Date & time"),
+            row("Display"),
             row("Diagnostics"),
         ],
+        Screen::Display => {
+            let (size, rate) = display_values(m);
+            vec![Row { value: size, ..row("Resolution") }, Row { value: rate, ..row("Refresh rate") }]
+        }
+        Screen::DisplayPick => m
+            .display_rows()
+            .into_iter()
+            .map(|r| {
+                let tag = if m.display_row_chosen(r) { Some(("IN USE", GREEN)) } else { None };
+                match r {
+                    DisplayRow::Auto => Row { value: "the screen's own best".into(), tag, ..row("Automatic") },
+                    DisplayRow::Size(w, h) => Row { value: size_name(w, h).into(), tag, ..row(size_text(w, h)) },
+                    DisplayRow::Rate(hz) => Row { tag, ..row(format!("{} Hz", hz_text(hz))) },
+                }
+            })
+            .collect(),
         Screen::DateTime => vec![
             Row { value: if m.tz.is_empty() { String::new() } else { m.tz.replace('_', " ") }, ..row("Time zone") },
             Row { value: if m.clock24 { "24-hour".into() } else { "12-hour".into() }, ..row("Clock") },
@@ -317,6 +369,22 @@ fn panel(m: &Model) -> (&'static str, Vec<String>) {
                 "The clock shows in the top corner of every screen.".to_string(),
             ],
         ),
+        Screen::Display | Screen::DisplayPick => {
+            let d = &m.display;
+            let mut v = vec![];
+            match d.now {
+                Some(n) => v.push(format!("Now: {} at {} Hz{}.", size_text(n.0, n.1), hz_text(n.2), if d.name.is_empty() { String::new() } else { format!(" ({})", d.name) })),
+                None if !m.loading => v.push("No screen information: the graphics driver did not list any modes.".into()),
+                None => {}
+            }
+            if m.screen == Screen::DisplayPick && m.display_pick == DisplayPick::Rate {
+                v.push("A faster rate only helps if the computer can draw that many frames a second. 60 Hz suits most TVs.".into());
+            } else {
+                v.push("4K needs a strong graphics chip. If songs stutter or YARG's frame counter drops to 30, choose 1920 \u{00D7} 1080: the TV scales it up.".into());
+            }
+            v.push(format!("A new mode goes back by itself after {} seconds unless you choose Keep.", crate::model::DISPLAY_TRY_SECS));
+            ("DISPLAY", v)
+        }
         Screen::TimeZone => (
             "TIME ZONE",
             vec![
@@ -485,6 +553,7 @@ fn title_of(s: Screen) -> &'static str {
         Screen::UpdatesMenu => "UPDATES",
         Screen::DateTime => "DATE & TIME",
         Screen::TimeZone => "TIME ZONE",
+        Screen::Display | Screen::DisplayPick => "DISPLAY",
         Screen::Songs => "SONG DRIVE",
         Screen::System => "SYSTEM",
         Screen::Devices => "DEVICES",
@@ -544,7 +613,7 @@ pub fn draw(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) 
         Screen::Password => "Arrows: move    OK: type the key    BACK: cancel    A keyboard works too",
         Screen::Diag => "\u{25C0} \u{25B6} Report     \u{25B2}\u{25BC} Scroll     OK Read again     BACK Return",
         Screen::Manage => "\u{25B2}\u{25BC} Move     OK Open     \u{25C0} Delete     BACK Up",
-        Screen::TimeZone => "\u{25B2}\u{25BC} Move     \u{25C0} \u{25B6} Jump     OK Select     BACK Return",
+        Screen::TimeZone | Screen::DisplayPick => "\u{25B2}\u{25BC} Move     \u{25C0} \u{25B6} Jump     OK Select     BACK Return",
         _ => "\u{25B2}\u{25BC} Move     OK Select     BACK Return",
     };
     fonts.draw_centered(cv, hint, w / 2.0, cv.h as f32 - 50.0 * u, 18.0 * u, false, DIM, 0.8);
@@ -558,15 +627,28 @@ pub fn draw(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) 
     if let Some(p) = m.confirm {
         hits.clear();
         let (q, go) = if p == Power::Shutdown { ("Shut down now?", "Shut down") } else { ("Restart now?", "Restart") };
-        draw_confirm(cv, fonts, m, q, "", go, true, u, hits);
+        draw_confirm(cv, fonts, m, q, "", "Cancel", go, true, u, hits);
     }
     if let Some(a) = &m.ask {
         hits.clear();
-        draw_confirm(cv, fonts, m, &a.question, &a.note, &a.go, a.danger, u, hits);
+        draw_confirm(cv, fonts, m, &a.question, &a.note, "Cancel", &a.go, a.danger, u, hits);
     }
     if let Some(d) = m.erase.and_then(|i| m.disks.get(i)) {
         hits.clear();
-        draw_confirm(cv, fonts, m, "Erase this disk and install?", &format!("{}\nEverything on it will be lost.", d.label()), "Erase and install", true, u, hits);
+        draw_confirm(cv, fonts, m, "Erase this disk and install?", &format!("{}\nEverything on it will be lost.", d.label()), "Cancel", "Erase and install", true, u, hits);
+    }
+    if let Some(t) = &m.display_try {
+        hits.clear();
+        let mode = match t.want {
+            Some(w) => match w.hz {
+                Some(hz) => format!("{} at {} Hz", size_text(w.w, w.h), hz_text(hz)),
+                None => size_text(w.w, w.h),
+            },
+            None => "Automatic".into(),
+        };
+        let secs = m.display_secs_left(std::time::Instant::now());
+        let note = format!("{mode}\nThe earlier mode comes back in {secs} second{}.", if secs == 1 { "" } else { "s" });
+        draw_confirm(cv, fonts, m, "Keep this screen mode?", &note, "Go back", "Keep", false, u, hits);
     }
     if let Some(msg) = &m.busy {
         hits.clear();
@@ -888,7 +970,7 @@ fn draw_password(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, u: f32, hits: &m
     }
 }
 
-fn draw_confirm(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, question: &str, note: &str, go: &str, danger: bool, u: f32, hits: &mut Vec<Hit>) {
+fn draw_confirm(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, question: &str, note: &str, cancel: &str, go: &str, danger: bool, u: f32, hits: &mut Vec<Hit>) {
     let (w, h) = (cv.w as f32, cv.h as f32);
     cv.rect(0, 0, cv.w as i32, cv.h as i32, rgb(0, 0, 0), 0.6);
     let (cw, ch) = (640.0 * u, 290.0 * u);
@@ -900,7 +982,7 @@ fn draw_confirm(cv: &mut Canvas, fonts: &mut Fonts, m: &Model, question: &str, n
         let line = fit(fonts, line, 20.0 * u, cw - 60.0 * u);
         fonts.draw_centered(cv, &line, w / 2.0, cy + 92.0 * u + i as f32 * 26.0 * u, 20.0 * u, false, if i == 0 { TEXT } else { DIM }, 1.0);
     }
-    for (i, label) in ["Cancel", go].iter().enumerate() {
+    for (i, label) in [cancel, go].iter().enumerate() {
         let (bw, bh) = (270.0 * u, 62.0 * u);
         let bx = cx + 40.0 * u + i as f32 * (bw + 20.0 * u);
         let sel = m.confirm_sel == i;

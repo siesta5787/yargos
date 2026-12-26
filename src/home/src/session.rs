@@ -30,7 +30,7 @@ fn updater(arg: &str) -> Option<String> {
 
 /// Start YARG. Before: let the updater count this launch (after repeated failed launches of a new version
 /// it rolls back first). While running: after GOOD_AFTER_SECS the new version is marked good.
-fn launch_yarg(tx: Sender<Event>) {
+fn launch_yarg(tx: Sender<Event>, size: (u32, u32)) {
     let cmd = yarg_command();
     std::thread::spawn(move || {
         if let Some(out) = updater("boot-check") {
@@ -45,7 +45,8 @@ fn launch_yarg(tx: Sender<Event>) {
             let _ = tx.send(Event::Notice(note));
         }
         let start = Instant::now();
-        let mut child = match Command::new(&cmd).spawn() {
+        // run-yarg hands the size to Unity, which otherwise reuses the size it saved last time (a 4K TV's, after SYSTEM > Display chose 1080p).
+        let mut child = match Command::new(&cmd).env("YARGOS_SCREEN", format!("{}x{}", size.0, size.1)).spawn() {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("yargos-home: cannot start {cmd}: {e}");
@@ -174,6 +175,16 @@ fn yarg_install_job(tx: &Sender<Event>, zip: Option<String>, upd: &UpdInfo) {
     res(tx, Res::Status(sys::status(&sys::sound_label(), upd)));
 }
 
+/// Put the screens in the mode wanted now (SYSTEM > Display) and tell the loop if the window must follow a new size.
+fn display_reconfigure(tx: &Sender<Event>) {
+    if crate::screens::configure_now().is_some() {
+        let _ = tx.send(Event::ScreenChanged);
+    }
+    // (the TV takes a moment to report the new mode as current)
+    std::thread::sleep(Duration::from_millis(500));
+    res(tx, Res::Display(crate::screens::display_info()));
+}
+
 /// Run the commands a screen asked for in the background; results come back as events.
 fn exec(cmds: Vec<Cmd>, m: &Model, tx: &Sender<Event>) {
     for cmd in cmds {
@@ -278,6 +289,24 @@ fn exec(cmds: Vec<Cmd>, m: &Model, tx: &Sender<Event>) {
             Cmd::ClockFormat(on) => bg(tx, move |tx| {
                 done(tx, sys::write_clock24(on));
                 res(tx, Res::Clock(sys::clock_text()));
+            }),
+            Cmd::Refresh(Screen::Display | Screen::DisplayPick) => bg(tx, |tx| res(tx, Res::Display(crate::screens::display_info()))),
+            Cmd::DisplayTry(want) => bg(tx, move |tx| {
+                crate::screens::set_trial(Some(want));
+                display_reconfigure(tx);
+            }),
+            Cmd::DisplayKeep(want) => bg(tx, move |tx| {
+                // saved first, then the trial dropped: the watcher never sees the old choice in between
+                let r = sys::write_screen_mode(want);
+                if r.is_ok() {
+                    crate::screens::set_trial(None);
+                }
+                res(tx, Res::Display(crate::screens::display_info()));
+                done(tx, r.map(|_| "Screen mode saved".to_string()).map_err(|e| format!("Could not save the screen mode: {e}")));
+            }),
+            Cmd::DisplayRevert => bg(tx, |tx| {
+                crate::screens::set_trial(None);
+                display_reconfigure(tx);
             }),
             Cmd::VenuesScan => bg(tx, |tx| res(tx, Res::VenuesPlan(sys::venues_plan()))),
             Cmd::VenuesRun => bg(tx, |tx| {
@@ -528,7 +557,7 @@ pub fn run() -> i32 {
                     mode = Mode::Game(Instant::now());
                     active.store(false, Ordering::Relaxed);
                     disp.show_cursor(false);
-                    launch_yarg(tx.clone());
+                    launch_yarg(tx.clone(), (disp.w as u32, disp.h as u32));
                 } else {
                     exec(cmds, &model, &tx);
                 }
@@ -541,7 +570,7 @@ pub fn run() -> i32 {
                         mode = Mode::Game(Instant::now());
                         active.store(false, Ordering::Relaxed);
                         disp.show_cursor(false);
-                        launch_yarg(tx.clone());
+                        launch_yarg(tx.clone(), (disp.w as u32, disp.h as u32));
                     } else {
                         exec(cmds, &model, &tx);
                     }
@@ -586,6 +615,15 @@ pub fn run() -> i32 {
             exec(vec![Cmd::OsFindOffline], &model, &tx);
         }
 
+        // A screen mode on trial that nobody kept goes back by itself.
+        if matches!(mode, Mode::Dash) && model.display_try.is_some() {
+            let cmds = model.display_expire(Instant::now());
+            if !cmds.is_empty() {
+                dirty = true;
+                exec(cmds, &model, &tx);
+            }
+        }
+
         // Animations run on the clock, not on idle moments: a steady stream of events (a moving mouse, a controller
         // with a noisy axis) would otherwise freeze the spinner while everything else carries on.
         let now_tick = started.elapsed().as_millis() as u64 / 100;
@@ -594,7 +632,7 @@ pub fn run() -> i32 {
             match mode {
                 Mode::Dash => {
                     let toast = model.live_toast().is_some();
-                    dirty |= model.busy.is_some() || toast || had_toast || model.screen == Screen::Password && model.tick % 5 == 0;
+                    dirty |= model.busy.is_some() || toast || had_toast || model.display_try.is_some() || model.screen == Screen::Password && model.tick % 5 == 0;
                     had_toast = toast;
                 }
                 Mode::Game(since) => dirty |= visible && model.tick % 3 == 0 && since.elapsed() < Duration::from_secs(60),

@@ -1827,6 +1827,26 @@ pub fn os_info() -> OsInfo {
     info
 }
 
+// ---- display -----------------------------------------------------------------------------------
+
+/// The screen mode chosen in SYSTEM > Display (`SCREEN_MODE=` in /data/yargos.conf); None: Automatic.
+pub fn screen_mode_saved() -> Option<crate::screens::Want> {
+    let conf = std::fs::read_to_string(format!("{DATA}/yargos.conf")).ok()?;
+    conf.lines().rev().find_map(|l| l.trim().strip_prefix("SCREEN_MODE=")).and_then(crate::screens::Want::parse)
+}
+
+pub fn write_screen_mode(want: Option<crate::screens::Want>) -> Result<(), String> {
+    match want {
+        Some(w) => write_conf_value("SCREEN_MODE", &w.text()),
+        None => {
+            let path = format!("{DATA}/yargos.conf");
+            let old = std::fs::read_to_string(&path).unwrap_or_default();
+            let lines: Vec<&str> = old.lines().filter(|l| !l.trim().starts_with("SCREEN_MODE=")).collect();
+            std::fs::write(&path, if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" }).map_err(|e| e.to_string())
+        }
+    }
+}
+
 // ---- date and time -----------------------------------------------------------------------------
 
 /// 24-hour clock? `CLOCK24=yes` in /data/yargos.conf (the default is the 12-hour clock with AM/PM).

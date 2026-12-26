@@ -99,6 +99,22 @@ pub fn model(name: &str) -> Model {
         }
         "storage" => { m.screen = Screen::Storage; m.sel = 1; }
         "datetime" => { m.screen = Screen::DateTime; m.sel = 0; }
+        "display" | "display-sizes" | "display-rates" | "display-keep" => {
+            m.display = DisplayInfo {
+                name: "HDMI-A-0".into(),
+                modes: vec![(3840, 2160, 60.0), (3840, 2160, 30.0), (2560, 1440, 60.0), (1920, 1080, 120.0), (1920, 1080, 60.0), (1920, 1080, 59.94), (1280, 720, 60.0)],
+                auto: Some((3840, 2160, 60.0)),
+                now: Some((3840, 2160, 60.0)),
+                want: None,
+            };
+            m.screen = Screen::Display;
+            match name {
+                "display-sizes" => { m.screen = Screen::DisplayPick; m.sel = 3; }
+                "display-rates" => { m.display.want = Some(Want { w: 1920, h: 1080, hz: None }); m.display.now = Some((1920, 1080, 60.0)); m.screen = Screen::DisplayPick; m.display_pick = DisplayPick::Rate; m.sel = 2; }
+                "display-keep" => m.display_try = Some(DisplayTry { want: Some(Want { w: 1920, h: 1080, hz: None }), until: std::time::Instant::now() + std::time::Duration::from_secs(17) }),
+                _ => {}
+            }
+        }
         "timezone" => { m.screen = Screen::TimeZone; m.sel = 2; }
         "timezone-regions" => { m.screen = Screen::TimeZone; m.tz_stage = TzStage::Regions; m.sel = 1; }
         "timezone-places" => { m.screen = Screen::TimeZone; m.tz_stage = TzStage::Places("America".into()); }

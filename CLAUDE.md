@@ -7,9 +7,11 @@ The repository is public: no secrets, no private keys, nothing that is not ours 
 
 ## Rules that are easy to get wrong
 
-- Build with `tools/br.sh`, never `make` directly in the output folder. The build lives in
-  `~/yargos-build/` but ~480 host-tool files embed `/tmp/brout` and `/tmp/buildroot`; `br.sh` recreates
-  those symlinks (`/tmp` is wiped at boot). Do not move or delete `~/yargos-build` (a rebuild is ~10 h).
+- Build with `tools/br.sh`, never `make` directly in the output folder. The build lives in `~/yargos-build/`
+  (`buildroot/` with its `dl/`, `output/`, `ccache/`: nothing outside it) and `br.sh` runs make from the output folder's
+  real path, never through a symlink (configure scripts record `$PWD`; an old build made through `/tmp/brout` carried that
+  path in ~480 files). Buildroot output is not relocatable: move it only to the same absolute path. Do not delete it (a
+  rebuild is ~10 h).
 - Buildroot is 2026.02.3. Check symbol names in its `Config.in` files before using them: it has no
   `LINUX_FIRMWARE_ALL`, no Mesa RADV option, and no `host-unzip`. After editing the defconfig, re-run
   `make yargos_x86_64_defconfig` and confirm each symbol is set in `.config`.
@@ -62,10 +64,16 @@ The overlay must not contain `usr/sbin` (Buildroot checks for a merged /usr: put
 The song drive mounts through `/etc/fstab` (`LABEL=YARGSONGS`, `noauto`) started by udev (`71-yargos-songs.rules`), NEVER as an automount (every lookup with no drive waited 3 s: YARG's song cache check took hours) and NTFS needs `mount.ntfs` -> ntfs-3g
 plus `CONFIG_FUSE_FS`; the kernel's ntfs3 refuses some Windows-made drives. To click inside YARG under QEMU,
 build a static x11rb program that calls XTEST (`xtest_fake_input`) and fetch it into the guest with curl.
+A QEMU test that plants a stand-in YARG in `/data/apps/yarg` must `systemctl stop yargos-update.timer` first: it fires 3 min after
+boot, sees the stand-in as an old version and replaces it with the real YARG from GitHub (the guest has internet).
 
 `screens.rs` `apply` must never switch off and re-enable an output that already shows the planned mode (an HDMI TV
 loses sync and shows torn, corrupted pictures for seconds); it only disables what changes, and resizes the screen only
-when the size differs.
+when the size differs. SYSTEM > Display saves `SCREEN_MODE=WxH[@Hz]` in /data/yargos.conf (player-owned, read by the session,
+never by root); `plan` uses it whenever every shown screen has that size, else Automatic (the preferred mode). A new mode is
+only on trial (`screens::set_trial`) until Keep, and goes back by itself after `DISPLAY_TRY_SECS`: a mode the TV lists but cannot
+show leaves a black screen nobody can answer. The session passes the size to run-yarg (`YARGOS_SCREEN`, then
+`-screen-width/-height`) so Unity does not start at the size it saved for an earlier mode. `tools/test-display.sh` tests it in QEMU.
 
 ## Building with and without YARG
 
@@ -248,8 +256,9 @@ catalog is in docs/CONTENT-PLAN.md (not built: it needs YARC's agreement).
 ## Menus
 
 Main menu (`HOME_ITEMS`): Play, Sound, Bluetooth, Connected devices, System. SYSTEM rows: Wi-Fi, Updates (a menu: System updates /
-YARG updates), Storage (import, manage, song drive, use the rest, install to disk), Diagnostics; then two power icons that are
-extra stops (`SYSTEM_ROWS`, sel 4/5: DOWN from the last row, LEFT/RIGHT). BACK always returns to the row you came from (`back_to`).
+YARG updates), Storage (import, manage, song drive, use the rest, install to disk), Date & time, Display, Diagnostics; then two
+power icons that are extra stops (`SYSTEM_ROWS`, sel 6/7: DOWN from the last row, LEFT/RIGHT). New rows go before Diagnostics so
+the tests' paths to rows 0-3 stay put. BACK always returns to the row you came from (`back_to`).
 Key-driven QEMU tests navigate these paths (`tools/test-songs.sh`, `tools/test-offline-update.sh`): change them with the menus.
 The install row only exists while `StorageInfo.on_stick` (`yargos-install where` is not "internal").
 

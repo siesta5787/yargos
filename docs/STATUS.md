@@ -255,6 +255,13 @@ latest tests below (over-the-air updates, HDMI sound, Bluetooth earbuds, USB key
   in QEMU a forced resolution change is restored by the watcher and the launcher resizes. A real second screen and
   the lid work on the laptop (QEMU has one connected output). Outputs that already show the right mode are left
   alone: re-programming an HDMI TV's link makes it glitch for seconds. `yargos-home screens` prints what it sees and plans.
+- SYSTEM > Display (resolution and refresh rate, Automatic by default, a new mode goes back after 20 s unless kept; run-yarg
+  gives YARG the screen's size). Written after a 4K TV made YARG drop to about 30 fps in songs on the mini PC (the dashboard
+  used the TV's preferred 3840x2160). Verified in QEMU by `tools/test-display.sh` (key presses on the real dashboard): a new
+  mode shows at once and is not saved, goes back by itself after the wait, Keep saves it and it stays, a refresh rate is saved
+  with it, a stand-in YARG is started with `-screen-width 1920 -screen-height 1080`, the choice survives a restart, Automatic
+  removes it. NOT tested on hardware: the mini PC on the 4K TV at 1920x1080 (YARG at 60 fps in a song, filling the screen),
+  and whether the real YARG honours `-screen-width/-height`.
 - SYSTEM > Connected devices lists USB devices, MIDI ports, sound cards and controllers (QEMU: keyboard, mouse, sound
   card). The "Midi Through" loopback port is no longer created (modprobe `install snd-seq-dummy /bin/true`) so YARG's
   device list only shows real devices. A USB piano (Yamaha P-143) works; it shows as two ports, MIDI 1 is the keys.

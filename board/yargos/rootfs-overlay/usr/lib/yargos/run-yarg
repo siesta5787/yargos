@@ -39,7 +39,15 @@ if [ -f /data/yargos.conf ] && grep -qx 'CLOCK24=yes' /data/yargos.conf; then ex
 # name, which only works if the plugins folder is on the library path. Without it every .opus sound effect,
 # every Opus song and the microphone silently fail ("Failed to load ...: OK!", "Failed to initialize microphone").
 export LD_LIBRARY_PATH=/data/apps/yarg/current/YARG_Data/Plugins${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+# The screen's size as the dashboard set it (SYSTEM > Display): without it Unity starts at the size it saved last time, which
+# after a switch from a 4K TV's own mode to 1920x1080 is still 3840x2160.
+SIZE=
+case "$YARGOS_SCREEN" in
+    *[!0-9x]* | x* | *x | *x*x*) ;;
+    ?*x?*) SIZE="-screen-width ${YARGOS_SCREEN%x*} -screen-height ${YARGOS_SCREEN#*x}" ;;
+esac
+# shellcheck disable=SC2086 # (SIZE is two options or nothing)
 exec /data/apps/yarg/current/YARG \
-    -screen-fullscreen 1 \
+    -screen-fullscreen 1 $SIZE \
     -offline \
     -persistent-data-path /data/yarg
