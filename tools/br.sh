@@ -7,16 +7,13 @@
 #                                     proprietary parts). Without the variable the image has no YARG: it is installed
 #                                     on the device. The result is also kept as yargos-clean.img / yargos-with-yarg.img.
 #
-# The first build was done at /tmp/brout and /tmp/buildroot, and ~480 files in the
-# host tools still embed those paths. /tmp is wiped at boot, so recreate them as
-# symlinks to the real folders before every run.
+# Everything stays in one folder: buildroot/ (with its dl/ downloads), output/ and ccache/. Make runs from the output
+# folder's real path (no symlink in between: configure scripts record $PWD, and an earlier build that ran through
+# /tmp/brout ended up with that path in ~480 host-tool files). Buildroot output cannot be relocated: move the folder only
+# to the same absolute path, or rebuild.
 set -eu
 HOME_DIR=${YARGOS_BUILD_DIR:-$HOME/yargos-build}
-for pair in "buildroot:/tmp/buildroot" "output:/tmp/brout"; do
-    real=$HOME_DIR/${pair%%:*}; link=${pair##*:}
-    [ -e "$link" ] || ln -s "$real" "$link"
-done
-cd /tmp/brout
+cd "$(readlink -f "$HOME_DIR/output")"
 # Switch the YARG package on or off to match the request (a switch back on needs its install step redone).
 if [ -f .config ]; then
     has=$(grep -c '^BR2_PACKAGE_YARG=y' .config || true)
